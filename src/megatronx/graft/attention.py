@@ -26,6 +26,7 @@ can fold a coherent superposition, which is the point.
 """
 from __future__ import annotations
 
+import inspect
 import math
 
 import torch
@@ -114,19 +115,41 @@ class ComplexGQA(nn.Module):
         return self.bridge(torch.cat([out.real, out.imag], dim=-1).float())
 
 
-def _attn_dims(attn: nn.Module, hidden: int) -> tuple[int, int, int]:
-    heads = getattr(attn, "num_heads", None) or getattr(attn, "n_heads", None)
-    kv = getattr(attn, "num_key_value_heads", None) or heads
-    head_dim = getattr(attn, "head_dim", None)
+def _attn_dims(attn: nn.Module, hidden: int,
+               cfg: object | None = None) -> tuple[int, int, int]:
+    """Read the attention geometry wherever this architecture happens to keep it.
+
+    Qwen3-VL keeps heads only on its config (nested under text_config) and does
+    not always expose head_dim on the module, so attribute guessing alone is not
+    enough — the config is the authority, the module shapes are the fallback.
+    """
+    sources = [attn, getattr(attn, "config", None), cfg,
+               getattr(cfg, "text_config", None)]
+
+    def pick(names):
+        for src in sources:
+            for name in names:
+                val = getattr(src, name, None) if src is not None else None
+                if val:
+                    return int(val)
+        return None
+
+    heads = pick(("num_heads", "n_heads", "num_attention_heads"))
+    kv = pick(("num_key_value_heads", "n_kv_heads", "num_kv_heads")) or heads
+    head_dim = pick(("head_dim", "attention_head_dim"))
     if head_dim is None:
-        for name in ("q_proj", "k_proj"):
-            lin = getattr(attn, name, None)
-            if isinstance(lin, nn.Linear) and heads:
-                head_dim = lin.out_features // heads
+        for name, div in (("q_proj", heads), ("k_proj", kv)):
+            out = getattr(getattr(attn, name, None), "out_features", None)
+            if out and div:
+                head_dim = int(out) // div
                 break
+    if head_dim is None and heads and hidden:
+        head_dim = hidden // heads
     if not (heads and kv and head_dim):
-        raise AttributeError("cannot infer attention geometry; pass it explicitly")
-    return int(heads), int(kv), int(head_dim)
+        raise AttributeError(
+            f"cannot infer attention geometry from {type(attn).__name__}; "
+            "pass hidden_size/num_heads/num_key_value_heads/head_dim explicitly")
+    return heads, kv, head_dim
 
 
 class GatedAttentionGraft(nn.Module):
@@ -142,6 +165,23 @@ class GatedAttentionGraft(nn.Module):
         self.graft = ComplexGQA(hidden, n_heads, n_kv_heads, head_dim,
                                 rope_base=rope_base)
         self.lam = nn.Parameter(torch.tensor(float(lam_init)))
+        # Attention forward signatures differ across architectures (Qwen3-VL
+        # takes position_embeddings, not position_ids). Pass only the names the
+        # wrapped module actually declares; None means it takes **kwargs.
+        try:
+            params = inspect.signature(self.frozen.forward).parameters
+        except (TypeError, ValueError):
+            params = {}
+        self._accepts = (None if not params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            else set(params))
+
+    def _call_frozen(self, hidden_states, attention_mask, position_ids, kwargs):
+        call = {"attention_mask": attention_mask, "position_ids": position_ids,
+                "past_key_value": None, "use_cache": False, **kwargs}
+        if self._accepts is not None:
+            call = {k: v for k, v in call.items() if k in self._accepts}
+        return self.frozen(hidden_states, **call)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
                 past_key_value=None, use_cache=False, **kwargs):
@@ -150,9 +190,8 @@ class GatedAttentionGraft(nn.Module):
             # from it and silently change the model mid-generation.
             raise NotImplementedError(
                 "attention graft requires a full-sequence forward (use_cache=False)")
-        base = self.frozen(hidden_states, attention_mask=attention_mask,
-                           position_ids=position_ids, past_key_value=past_key_value,
-                           use_cache=use_cache, **kwargs)
+        base = self._call_frozen(hidden_states, attention_mask, position_ids,
+                                 kwargs)
         is_tuple = isinstance(base, tuple)
         base_t = base[0] if is_tuple else base
         if not torch.is_grad_enabled() and float(self.lam.detach()) == 0.0:
@@ -220,7 +259,11 @@ def graft_attention_upper_layers(model: nn.Module, n_layers: int = 6,
         raise ValueError(f"{n_layers} layers requested, {len(layers)} available")
 
     cfg = getattr(model, "config", None)
-    d_hidden = hidden or getattr(cfg, "hidden_size", None)
+    text_cfg = getattr(cfg, "text_config", None)
+    # Qwen3-VL's conditional-generation config keeps the language model's
+    # geometry under text_config; the top level may not carry hidden_size.
+    d_hidden = (hidden or getattr(cfg, "hidden_size", None)
+                or getattr(text_cfg, "hidden_size", None))
     # Qwen3-VL uses rope_theta 5e6, not the usual 1e4/1e6. The graft's RoPE is
     # its own, but matching the base's frequency scale keeps the phase geometry
     # in the same range as the positions the body was trained on.
@@ -234,17 +277,17 @@ def graft_attention_upper_layers(model: nn.Module, n_layers: int = 6,
         attn = getattr(layer, "self_attn", None)
         if attn is None:
             raise AttributeError("decoder layer has no .self_attn to graft")
-        h_heads, h_kv, h_dim = _attn_dims(attn, d_hidden)
+        h_heads, h_kv, h_dim = _attn_dims(attn, d_hidden, cfg)
         layer.self_attn = GatedAttentionGraft(
-            attn, d_hidden or _infer_hidden_from(attn, h_heads, h_dim),
+            attn,
+            d_hidden or _infer_hidden_from(attn, h_heads, h_dim) or h_heads * h_dim,
             n_heads or h_heads, n_kv_heads or h_kv,
             head_dim or h_dim, lam_init=lam_init, rope_base=rope_base)
         blocks.append(layer.self_attn)
     return blocks
 
 
-def _infer_hidden_from(attn: nn.Module, heads: int, head_dim: int) -> int:
+def _infer_hidden_from(attn: nn.Module, heads: int, head_dim: int) -> int | None:
     q = getattr(attn, "q_proj", None)
-    if isinstance(q, nn.Linear):
-        return q.in_features
-    return heads * head_dim
+    in_features = getattr(q, "in_features", None)
+    return int(in_features) if in_features else None

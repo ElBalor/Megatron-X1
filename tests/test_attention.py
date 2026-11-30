@@ -152,5 +152,81 @@ class TestAttachToLayers(unittest.TestCase):
             graft_attention_upper_layers(model, n_layers=3)
 
 
+class _ConfigOnlyAttention(nn.Module):
+    """Qwen3-VL shape: no geometry attributes on the module at all, and the
+    projections are all it exposes. This is what raised
+    "cannot infer attention geometry" on the real 4B model."""
+
+    def __init__(self, hidden=16, heads=4, kv_heads=2, head_dim=4):
+        super().__init__()
+        self.q_proj = nn.Linear(hidden, heads * head_dim)
+        self.k_proj = nn.Linear(hidden, kv_heads * head_dim)
+        self.v_proj = nn.Linear(hidden, kv_heads * head_dim)
+        self.o_proj = nn.Linear(heads * head_dim, hidden)
+
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        return self.o_proj(torch.tanh(self.q_proj(hidden_states)))
+
+
+class _StrictAttention(nn.Module):
+    """Takes neither **kwargs nor position_ids — the shape the real Qwen3-VL
+    attention warm-up exposed after the geometry fix."""
+
+    def __init__(self, hidden=16, heads=4, head_dim=4):
+        super().__init__()
+        self.q_proj = nn.Linear(hidden, heads * head_dim)
+        self.o_proj = nn.Linear(heads * head_dim, hidden)
+
+    def forward(self, hidden_states, attention_mask=None, position_embeddings=None):
+        return self.o_proj(torch.tanh(self.q_proj(hidden_states)))
+
+
+class TestFrozenSignature(unittest.TestCase):
+    def test_wrapper_passes_only_accepted_keywords(self):
+        frozen = _StrictAttention()
+        block = GatedAttentionGraft(frozen, 16, 4, 2, 4)
+        x = torch.randn(1, 3, 16)
+        with torch.no_grad():                 # used to raise TypeError
+            self.assertTrue(torch.equal(block(x), frozen(x)))
+
+    def test_open_gate_needs_no_base_positional_arguments(self):
+        block = GatedAttentionGraft(_StrictAttention(), 16, 4, 2, 4, lam_init=0.5)
+        out = block(torch.randn(1, 3, 16))
+        self.assertEqual(tuple(out.shape), (1, 3, 16))
+        self.assertTrue(torch.isfinite(out).all())
+
+
+class TestConfigGeometry(unittest.TestCase):
+    def _model(self):
+        from types import SimpleNamespace
+        model = nn.Module()
+        model.config = SimpleNamespace(text_config=SimpleNamespace(
+            hidden_size=16, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=4, rope_theta=5_000_000.0))
+        model.layers = nn.ModuleList()
+        for _ in range(3):
+            layer = nn.Module()
+            layer.self_attn = _ConfigOnlyAttention()
+            model.layers.append(layer)
+        return model
+
+    def test_geometry_and_rope_come_from_text_config(self):
+        blocks = graft_attention_upper_layers(self._model(), n_layers=2)
+        for block in blocks:
+            self.assertEqual(block.graft.n_heads, 4)
+            self.assertEqual(block.graft.n_kv_heads, 2)
+            self.assertEqual(block.graft.head_dim, 4)
+            self.assertEqual(block.graft.hidden, 16)
+            self.assertAlmostEqual(block.graft.rope_base, 5e6)
+
+    def test_inert_graft_still_matches_the_frozen_module(self):
+        model = self._model()
+        graft_attention_upper_layers(model, n_layers=1)
+        wrapped = model.layers[-1].self_attn
+        x = torch.randn(1, 3, 16)
+        with torch.no_grad():
+            self.assertTrue(torch.equal(wrapped(x), wrapped.frozen(x)))
+
+
 if __name__ == "__main__":
     unittest.main()
