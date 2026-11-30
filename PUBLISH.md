@@ -23,8 +23,13 @@ written to `.git/config` or a file. Nothing in the repo reads them except
 ## 2. Stage (local, no network)
 
 ```python
-!cd "/content/drive/MyDrive/Megatron-X1" && python tools/publish.py stage
+!cd "/content/drive/MyDrive/Megatron-X1" && python tools/publish.py stage --lam 0.05
 ```
+
+`--lam` is not optional for the first run: its sidecars were written by a trainer
+that did not record `lam_max`, and both `publish.py` and `serve.py` now refuse to
+proceed without it rather than ship a graft with the gate shut. Take the value
+from the last `lam` column in `train.log`.
 
 It picks `out/graft-t4/best` when it exists, copies `graft.pt` into
 `out/publish/`, and writes the model card from the sidecar — no hand-written

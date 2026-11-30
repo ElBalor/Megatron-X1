@@ -44,7 +44,7 @@ def _pick_graft(out_dir: Path) -> Path:
     raise SystemExit(f"no graft.pt under {out_dir} or {out_dir / 'best'}")
 
 
-def _sidecar(graft_dir: Path) -> dict:
+def _sidecar(graft_dir: Path, lam: float | None = None) -> dict:
     """Merge the chosen checkpoint's sidecar with the parent run's.
 
     `best/` is written mid-run and only records where it came from, so it lacks
@@ -63,9 +63,15 @@ def _sidecar(graft_dir: Path) -> dict:
     for key in ("lam_max", "lr", "max_len", "steps", "metrics"):
         if key not in own and key in parent:
             merged[key] = parent[key]
-    if "lam_max" not in merged:
-        print("warning: no lam_max anywhere; serving this will behave as lambda=0",
-              file=sys.stderr)
+    if lam is not None:
+        merged["lam_max"] = float(lam)
+    if merged.get("lam_max") is None:
+        raise SystemExit(
+            "no lam_max in the sidecar or the run's config, so this graft would "
+            "ship with the gate shut (and serve.py now refuses to boot it). "
+            "Pass --lam with the value the run trained with -- the last `lam` "
+            "column in train.log."
+        )
     return merged
 
 
@@ -205,7 +211,7 @@ def stage(args) -> Path:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
 
-    meta = _sidecar(graft_dir)
+    meta = _sidecar(graft_dir, args.lam)
     stats = _log_stats(Path(args.log))
     if "metrics" in meta:
         stats.setdefault("params_trainable", meta["metrics"].get("params_trainable"))
@@ -375,6 +381,8 @@ def main(argv=None) -> int:
     p.add_argument("--stage", default=str(ROOT / "out/publish"),
                    help="staging folder for the HF upload")
     p.add_argument("--log", default=str(ROOT / "train.log"))
+    p.add_argument("--lam", type=float, default=None,
+                   help="lam_max to write when the run's sidecar never recorded it")
     p.add_argument("--hf-repo", default=os.environ.get("HF_REPO", DEFAULT_HF_REPO))
     p.add_argument("--gh-repo", default=os.environ.get("GH_REPO", DEFAULT_GH_REPO))
     p.add_argument("--dry-run", action="store_true")

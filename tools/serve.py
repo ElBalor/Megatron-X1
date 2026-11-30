@@ -36,7 +36,29 @@ from megatronx.graft import (graft_attention_upper_layers, graft_summary,
                             set_lambda)
 
 
-def build(model_id: str, graft_dir: str, device: str, dtype, parity: bool):
+def _generation_inputs(tok, prompt: str, device):
+    """Two-dimensional `input_ids` and mask, whatever the tokenizer returns.
+
+    Some tokenizer/transformers combinations hand back a 1-D tensor for a single
+    prompt, and `generate` reads `input_ids.shape[1]` without checking — the
+    resulting `IndexError: tuple index out of range` points nowhere useful.
+    """
+    import torch
+
+    batch = tok(prompt, return_tensors="pt", add_special_tokens=False)
+    ids = batch["input_ids"]
+    if ids.dim() == 1:
+        ids = ids.unsqueeze(0)
+    mask = batch.get("attention_mask")
+    if mask is None:
+        mask = torch.ones_like(ids)
+    elif mask.dim() == 1:
+        mask = mask.unsqueeze(0)
+    return ids.to(device), mask.to(device)
+
+
+def build(model_id: str, graft_dir: str, device: str, dtype, parity: bool,
+          lam_override: float | None = None):
     from transformers import AutoTokenizer
     import transformers
 
@@ -46,7 +68,20 @@ def build(model_id: str, graft_dir: str, device: str, dtype, parity: bool):
     cfg_path = Path(graft_dir) / "graft_config.json"
     meta = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
     n_layers = int(meta.get("layers", 2))
-    lam = float(meta.get("lam_max", 0.0))
+    # A missing lam_max is NOT zero. Defaulting it to 0.0 shuts the gate, and at
+    # lambda=0 the graft returns the frozen output *without running*, so the
+    # parity check still passes and the server answers as the untouched base
+    # model with no error anywhere. Refuse instead.
+    if lam_override is not None:
+        lam = float(lam_override)
+    elif meta.get("lam_max") is None:
+        raise SystemExit(
+            f"refusing to serve: {cfg_path} has no lam_max and --lam was not "
+            "given.\nPass the value the run trained with -- the last `lam` "
+            "column in train.log. Guessing zero here would serve the base model."
+        )
+    else:
+        lam = float(meta["lam_max"])
 
     model = None
     for name in ("AutoModelForImageTextToText", "AutoModelForCausalLM"):
@@ -127,16 +162,16 @@ def make_app(tok, model, lam: float, max_new: int):
 
     def complete(req: Request) -> str:
         import torch
-        ids = tok(prompt_of(req.messages), return_tensors="pt",
-                  add_special_tokens=False).to(model.device)
+        ids, mask = _generation_inputs(tok, prompt_of(req.messages), model.device)
         with torch.no_grad():
-            out = model.generate(**ids, **gen_args(req))
-        return tok.decode(out[0][ids["input_ids"].shape[1]:],
-                          skip_special_tokens=True)
+            out = model.generate(input_ids=ids, attention_mask=mask,
+                                 **gen_args(req))
+        return tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
 
     @app.get("/health")
     def health():
-        return {"ok": True, "lambda": lam, "model": str(model.config._name_or_path)}
+        return {"ok": True, "lambda": lam, "graft_active": lam != 0.0,
+                "model": str(model.config._name_or_path)}
 
     @app.get("/v1/models")
     def models():
@@ -157,11 +192,11 @@ def make_app(tok, model, lam: float, max_new: int):
                               "total_tokens": 0}}
 
         from transformers import TextIteratorStreamer
-        ids = tok(prompt_of(req.messages), return_tensors="pt",
-                  add_special_tokens=False).to(model.device)
+        ids, mask = _generation_inputs(tok, prompt_of(req.messages), model.device)
         streamer = TextIteratorStreamer(tok, skip_prompt=True,
                                         skip_special_tokens=True)
-        kwargs = dict(**ids, **gen_args(req), streamer=streamer)
+        kwargs = dict(input_ids=ids, attention_mask=mask, **gen_args(req),
+                      streamer=streamer)
         threading.Thread(target=model.generate, kwargs=kwargs, daemon=True).start()
 
         def events():
@@ -191,15 +226,24 @@ def main(argv=None) -> int:
     p.add_argument("--device", default="")
     p.add_argument("--max-new-tokens", type=int, default=256)
     p.add_argument("--no-parity-check", action="store_true")
+    p.add_argument("--lam", type=float, default=None,
+                   help="gate value; required when the sidecar has no lam_max")
     args = p.parse_args(argv)
 
     import torch
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     dtype = torch.float32
     if device.startswith("cuda"):
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        # Turing (T4, sm75) reports bf16 support because torch counts *emulated*
+        # bf16, which runs through fp32 and is several times slower. Check the
+        # capability itself, the same way the trainer does.
+        major = torch.cuda.get_device_capability()[0]
+        dtype = torch.bfloat16 if major >= 8 else torch.float16
+    if args.lam is not None and not args.lam:
+        print("warning: --lam 0 serves the untouched base model; the graft is "
+              "an exact no-op at zero", file=sys.stderr)
     tok, model, n_layers, lam = build(args.model, args.graft, device, dtype,
-                                      not args.no_parity_check)
+                                      not args.no_parity_check, args.lam)
     import uvicorn
     uvicorn.run(make_app(tok, model, lam, args.max_new_tokens),
                 host=args.host, port=args.port)
