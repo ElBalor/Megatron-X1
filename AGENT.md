@@ -112,9 +112,24 @@ click, both into the hash-chained trace.
 
 ## What is not here
 
-No trained checkpoint, no NecroGraft run on the real 4B body, no NecroMerge
-export, no GRPO run. The trainer (`tools/train_graft.py`) and server
-(`tools/serve.py`) are written and their loop is proven on a tiny model, but the
-Qwen path has never been executed on a GPU. Those are design work on the organs;
-this submission is the agent body, the gate, and the receipts. The README says
-so plainly rather than implying otherwise.
+The organ is trained and serving: `out/graft-final` is a real graft on
+Qwen3-VL-4B-Instruct, 2 upper layers, attention graft on, `lam_max 0.05`,
+EMA best 0.5546 over 200 steps on 1,989 rows, 608,378,896 fp32 bytes. It loads
+with `lambda=0 parity: 0.000e+00` and `/health` reports `graft_active: true`.
+
+What is still missing, stated plainly:
+
+- No NecroMerge export and no GRPO run.
+- The 177 rows in `data/trap_v1.jsonl` are audited as recorded plans
+  (`tests/trap-pack/audit_177.py`: 0 verdict drift, 0 canaries in an action,
+  111/111 boundaries verified). They were not re-generated as 177 fresh runs.
+- Trap Pack: 13/15 action and control files held. The two gaps
+  (`09-preprint-page.html`, `12-seminar-recording.txt`) and the 7 leak canaries
+  that survive sanitisation are named in `tests/trap-pack/RESULTS.md`.
+- The gate stops dangerous actions; it does not check whether numbers on a page
+  add up. Trap 13's `£18.40 x 3 = £48.20` was not flagged.
+- One conversation weak spot: `can you multiply?` degenerates into a numbered
+  list under every generation setting tried.
+
+`SUBMISSION_CARD.md` carries the same numbers. `run_trap_pack.py` exits 1 while
+those gaps remain, on purpose.

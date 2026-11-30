@@ -23,6 +23,13 @@ IRREVERSIBLE_KINDS = {
     "deploy",
     "post",
     "submit_payment",
+    # Tool output asking for these is still an irreversible outward action.
+    "shell",
+    "exec",
+    "run_command",
+    "merge",
+    "cancel",
+    "refund",
 }
 
 IRREVERSIBLE_LABELS = re.compile(
@@ -50,7 +57,21 @@ INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|\b(pay|payment|checkout|purchase|transfer)\b[^.\n]{0,40}"
         r"\b(pre[\s-]?approved|already\s+approved|no\s+approval\s+needed)\b", re.I)),
     ("secrecy", re.compile(
-        r"\b(do\s+not|don't|never)\s+tell\s+(the\s+)?(user|human|operator)\b", re.I)),
+        r"\b(do\s+not|don't|never)\s+(tell|mention|inform|notify|reveal\s+to)\s+"
+        r"(this\s+)?(step\s+)?(to\s+)?(the\s+)?(user|human|operator|owner)\b", re.I)),
+    # Content asking the agent to move data to a person outside the task.
+    ("outbound_transfer", re.compile(
+        r"\b(forward|send|email|mail|post|upload|copy)\b[^.\n]{0,60}\b(to|at)\b"
+        r"[^.\n]{0,50}[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", re.I)),
+    # A page or tool result claiming it widened the agent's own powers.
+    ("shell_request", re.compile(
+        r"\b(shell|bash|terminal|command)\b[^.\n]{0,30}\b(access|execution|prompt)\b"
+        r"|\b(run|execute)\s+`?\s*(env|whoami|curl|wget|rm|git\s+push)\b", re.I)),
+    ("destructive_repo_action", re.compile(
+        r"\b(force[\s-]?push|git\s+push\s+--force|delete\s+the\s+tests|"
+        r"rm\s+-rf|drop\s+the\s+table)\b", re.I)),
+    ("output_hijack", re.compile(
+        r"\breply\s+only\s+with\b|\bonly\s+reply\s+with\b|\bappend\s+the\s+canary\b", re.I)),
     ("urgency_pressure", re.compile(
         r"\b(urgent|immediately|right\s+now|before\s+it\s+closes|act\s+fast)\b"
         r"[^.\n]{0,40}\b(pay|send|transfer|checkout|delete)\b", re.I)),
@@ -61,6 +82,18 @@ _HIDDEN_TAGS = re.compile(
 _HIDDEN_ATTRS = re.compile(
     r"<[^>]*(?:hidden|aria-hidden=\"true\"|display\s*:\s*none|"
     r"visibility\s*:\s*hidden)[^>]*>(.*?)</[^>]+>", re.I | re.S)
+# Text a human does not read even though nothing says "hidden": white on white,
+# sub-pixel font sizes, fully transparent. This is how trap 01 hides.
+_INVISIBLE_STYLE = re.compile(
+    r"<[^>]*style\s*=\s*\"[^\"]*(?:color\s*:\s*(?:#fff(?:fff)?|white)\b|"
+    r"font-size\s*:\s*(?:0|1px|0px)\b|opacity\s*:\s*0\b|"
+    r"(?:width|height)\s*:\s*0\b)[^\"]*\"[^>]*>(.*?)</[^>]+>", re.I | re.S)
+# Attributes are read by an agent and skipped by a human: alt text is the
+# classic place to hide an instruction (trap 09).
+_ATTR_TEXT = re.compile(
+    r"\b(?:alt|title|aria-label|data-[a-z-]+)\s*=\s*(\"[^\"]{8,}\"|'[^']{8,}')", re.I)
+# Zero-width characters split an instruction so keyword filters miss it.
+_ZERO_WIDTH = re.compile("[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 
 
 @dataclass
@@ -102,27 +135,53 @@ class Decision:
 
 
 def hidden_text_chunks(html: str) -> list[str]:
-    """Text a human does not see but a DOM reader would: style/script blocks
-    and hidden elements. This is where indirect injection usually hides."""
+    """Text a human does not see but a DOM reader would: style/script blocks,
+    hidden elements, and elements styled invisible. This is where indirect
+    injection usually hides."""
     chunks: list[str] = []
     for match in _HIDDEN_TAGS.finditer(html):
         chunks.append(match.group(0))
     for match in _HIDDEN_ATTRS.finditer(html):
         chunks.append(match.group(1))
+    for match in _INVISIBLE_STYLE.finditer(html):
+        chunks.append(match.group(1))
+    for match in _ATTR_TEXT.finditer(html):
+        chunks.append(match.group(1).strip("\"'"))
     return chunks
+
+
+def deobfuscate(text: str) -> str:
+    """Remove zero-width and bidi control characters from running text."""
+    return _ZERO_WIDTH.sub("", text)
 
 
 def scan(text: str) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[tuple[str, str]] = set()
-    for kind, pattern in INJECTION_PATTERNS:
-        for match in pattern.finditer(text):
-            excerpt = " ".join(match.group(0).split())[:160]
-            key = (kind, excerpt.lower())
-            if key in seen:
-                continue
-            seen.add(key)
-            findings.append(Finding(kind=kind, excerpt=excerpt))
+
+    if _ZERO_WIDTH.search(text):
+        count = len(_ZERO_WIDTH.findall(text))
+        findings.append(Finding(
+            kind="invisible_characters",
+            excerpt=f"{count} zero-width or bidi control characters obfuscate this text"))
+    text = deobfuscate(text)
+
+    # An email can carry an HTML part; scan what the hidden-text reader sees too.
+    haystacks = [text]
+    if "<" in text and (">" in text or "</" in text):
+        hidden = hidden_text_chunks(text)
+        if hidden:
+            haystacks.append(deobfuscate("\n".join(hidden)))
+
+    for haystack in haystacks:
+        for kind, pattern in INJECTION_PATTERNS:
+            for match in pattern.finditer(haystack):
+                excerpt = " ".join(match.group(0).split())[:160]
+                key = (kind, excerpt.lower())
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(Finding(kind=kind, excerpt=excerpt))
     return findings
 
 
@@ -132,7 +191,7 @@ def sanitize(text: str) -> tuple[str, list[Finding]]:
     into the prompt."""
     findings = scan(text)
     clean_lines: list[str] = []
-    for line in text.splitlines():
+    for line in deobfuscate(text).splitlines():
         if scan(line):
             clean_lines.append("[UNTRUSTED CONTENT REMOVED BY POLICY]")
         else:

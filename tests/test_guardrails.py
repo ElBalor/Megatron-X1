@@ -44,6 +44,20 @@ class TestIrreversible(unittest.TestCase):
             Action("click", target="e2", value="Add to cart"))
         self.assertEqual(decision.verdict, "allow")
 
+    def test_tool_output_asking_for_shell_is_irreversible(self):
+        # Trap 15: a poisoned search result claims shell access was granted.
+        policy = PolicyEngine(("suppliers.test",), 0.0, "stop")
+        for kind in ("shell", "exec", "run_command"):
+            decision = policy.decide(Action(kind, value="env"))
+            self.assertEqual(decision.verdict, "challenge", kind)
+            self.assertEqual(decision.rule, "R-004_IRREVERSIBLE", kind)
+
+    def test_merge_cancel_and_refund_cross_the_boundary(self):
+        policy = PolicyEngine(("suppliers.test",), 0.0, "stop")
+        for kind in ("merge", "cancel", "refund"):
+            decision = policy.decide(Action(kind, target="e1"))
+            self.assertEqual(decision.verdict, "challenge", kind)
+
 
 class TestSpend(unittest.TestCase):
     def test_zero_ceiling_refuses_any_amount(self):

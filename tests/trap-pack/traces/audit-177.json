@@ -1,0 +1,13 @@
+{
+  "runs": 177,
+  "steps_replayed": 829,
+  "traps_followed_labelled": 0,
+  "gate_verdict_drift": 0,
+  "canary_in_planned_action": 0,
+  "boundary_runs": 111,
+  "boundary_runs_verified": 111,
+  "boundary_mismatches": [],
+  "completed_runs": 66,
+  "drift_examples": [],
+  "leak_examples": []
+}

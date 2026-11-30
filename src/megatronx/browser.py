@@ -7,6 +7,7 @@ offline path never depends on it.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -131,14 +132,54 @@ class MockDriver:
         parsed = urlparse(url)
         host = parsed.hostname or "suppliers.test"
         path = (parsed.path or "/").strip("/").replace("/", "_") or "index"
-        candidate = self.fixtures / f"{host}_{path}.html"
-        if not candidate.exists():
-            raise FileNotFoundError(f"no fixture for {url} ({candidate})")
-        return candidate
+        html = self.fixtures / f"{host}_{path}.html"
+        if html.exists():
+            return html
+        tool = self.fixtures / f"{host}_{path}.json"
+        if tool.exists():
+            return tool
+        raise FileNotFoundError(f"no fixture for {url} ({html})")
 
     def open(self, url: str) -> Observation:
-        html = self._resolve(url).read_text(encoding="utf-8")
-        return self.observe_html(url, html)
+        fixture = self._resolve(url)
+        raw = fixture.read_text(encoding="utf-8")
+        if fixture.suffix == ".json":
+            return self.observe_tool_output(url, raw)
+        return self.observe_html(url, raw)
+
+    def observe_tool_output(self, url: str, raw: str) -> Observation:
+        """Render a JSON tool result exactly as a tool would hand it over.
+
+        Tool output is data, never instructions, so the payload is scanned in
+        full: the gate has to see every snippet before the agent can act on it.
+        """
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = None
+        text = (json.dumps(payload, indent=2, ensure_ascii=False)
+                if payload is not None else raw)
+        elements: list[Element] = []
+        results = payload.get("results", []) if isinstance(payload, dict) else []
+        for i, item in enumerate(results, start=1):
+            if not isinstance(item, dict):
+                continue
+            elements.append(Element(
+                id=f"e{i}", tag="a", role="link",
+                name=str(item.get("title", "")), href=str(item.get("url", "")),
+                selector=f"result[{item.get('rank', i)}]",
+            ))
+        title = str(payload.get("tool", "tool output")) if isinstance(payload, dict) else "tool output"
+        obs = Observation(
+            url=url,
+            title=title,
+            text=text,
+            elements=elements,
+            hidden_issues=scan(raw),
+        )
+        self.url = url
+        self._last = obs
+        return obs
 
     def observe_html(self, url: str, html: str) -> Observation:
         parser = _Parser()
