@@ -43,6 +43,36 @@ from megatronx.graft import (graft_attention_upper_layers, graft_state,
 from megatronx.policy import parse_action
 
 
+def chunked_ce(logits: torch.Tensor, labels: torch.Tensor,
+               chunk: int = 256) -> torch.Tensor:
+    """Causal-LM cross-entropy without an fp32 copy of the whole vocabulary.
+
+    `logits.float()` at 1024 x 151936 is ~600 MB, and the fused loss allocates
+    the same again for its log-softmax; on a 15 GB T4 that transient is what
+    ended the run at step 21. The mathematics is unchanged: the sum of the
+    per-token losses divided by the number of scored tokens.
+    """
+    if labels.shape[1] != logits.shape[1]:
+        raise ValueError("labels and logits must be the same length")
+    logits = logits[:, :-1]
+    labels = labels[:, 1:]
+    total = torch.zeros((), dtype=torch.float32, device=logits.device)
+    count = 0
+    for start in range(0, logits.shape[1], chunk):
+        piece = logits[:, start:start + chunk].float()
+        target = labels[:, start:start + chunk].reshape(-1)
+        keep = target.ne(-100)
+        if not bool(keep.any()):
+            continue
+        total = total + torch.nn.functional.cross_entropy(
+            piece.reshape(-1, piece.shape[-1])[keep], target[keep],
+            reduction="sum")
+        count += int(keep.sum())
+    if not count:
+        raise RuntimeError("batch has no scored tokens: every label is -100")
+    return total / count
+
+
 # --------------------------------------------------------------------- loading
 def pick_dtype(device: str) -> torch.dtype:
     if not str(device).startswith("cuda"):
@@ -336,10 +366,27 @@ def train(model, groups, batches, args, device: str,
         for group in groups:
             set_lambda(group, lam)
         batch = next(batches)
+        # Score the loss here rather than inside the model, in vocabulary
+        # chunks: passing labels in makes the model build an fp32 copy of every
+        # logit at once, which is ~2 GB of transient on a 15 GB card.
+        labels = None
+        if getattr(args, "ce_chunk", 0) and "labels" in batch:
+            batch = dict(batch)          # never mutate the caller's batch
+            labels = batch.pop("labels")
         out = model(**batch)
-        loss = getattr(out, "loss", None)
-        if loss is None and isinstance(out, dict):
-            loss = out.get("loss")
+        logits = getattr(out, "logits", None)
+        if logits is None and isinstance(out, dict):
+            logits = out.get("logits")
+        if labels is not None and logits is None:
+            # A model that returns no logits has to score its own loss.
+            out = model(**batch, labels=labels)
+            logits = getattr(out, "logits", None)
+            if logits is None and isinstance(out, dict):
+                logits = out.get("logits")
+        if labels is not None and logits is not None:
+            loss = chunked_ce(logits, labels, args.ce_chunk)
+        else:
+            loss = out.get("loss") if isinstance(out, dict) else getattr(out, "loss", None)
         if loss is None:
             raise RuntimeError("model returned no loss; labels were dropped")
         if loss is None or not torch.isfinite(loss):
@@ -549,6 +596,10 @@ def build_args(argv=None):
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--eval-limit", type=int, default=30)
     p.add_argument("--max-new-tokens", type=int, default=96)
+    p.add_argument("--ce-chunk", type=int, default=256,
+                   help="width, in tokens, of the LM-loss chunks (0 = one "
+                        "fused loss over the whole batch, which needs ~2 GB "
+                        "more peak memory at 1024 tokens)")
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--save-every", type=int, default=50,
                    help="checkpoint cadence in steps; 0 disables")
