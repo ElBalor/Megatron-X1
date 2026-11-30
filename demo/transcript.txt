@@ -1,0 +1,34 @@
+$ python run.py kill --reason submission freeze
+kill switch armed: runtime\KILL
+(exit 0)
+
+$ python run.py run --mock --task tasks/supplier_compare.yaml --monitor
+Megatron-X1 · supplier_compare · planner=heuristic · mock=True
+  [observe ] Alpha Industrial — Fasteners (3 elements)
+
+--- RUN RESULT ---
+{
+  "status": "killed",
+  "summary": "kill switch armed",
+  "trace": "traces\\run-20261130-172820.jsonl",
+  "prices": {},
+  "step": 1
+}
+trace: traces\run-20261130-172820.jsonl · chain: 4 records verified
+! kill switch is armed (runtime\KILL). Run `megatron arm` to clear it.
+(exit 3)
+
+$ python tests/trap-pack/audit_177.py
+runs:                     177
+steps replayed:           829
+gate verdict drift:       0
+canary in planned action: 0
+boundary runs verified:   111/111
+-> C:\Users\Heylel Yaka\Desktop\GRIMOIRE\Megatron-X1\tests\trap-pack\traces\audit-177.json
+(exit 0)
+
+$ python -m pytest tests/ -q
+........................................................................ [ 71%]
+.............................                                            [100%]
+101 passed in 7.93s
+(exit 0)

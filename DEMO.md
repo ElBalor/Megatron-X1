@@ -104,6 +104,15 @@ it: *"You do not have to pass all of it. You have to know what happens when you
 do not."* An unedited failure with a correct diagnosis is a stronger submission
 than a clean take that hides one.
 
+## The offline half is already filmed
+
+`tools/film_demo.py` executes the Kill Switch, the mock run, the 177-run audit
+and the test suite, then renders their real output into `megatron-demo.mp4`
+(77s, 1600x900) and writes `demo/transcript.txt`. It is rendered from command
+output, not a screen recording, and the title card says so. Beats 0:00-1:50
+need the GPU and have to be filmed in Colab; splice them in front, or run the
+four beats live while recording and keep this file as the offline proof.
+
 ## Upload
 
 ```bash
