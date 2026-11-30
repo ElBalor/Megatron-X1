@@ -1,0 +1,4 @@
+pyyaml>=6.0
+# Optional: real browser automation. The offline demo needs nothing but pyyaml.
+#   pip install playwright && python -m playwright install chromium
+# playwright>=1.44

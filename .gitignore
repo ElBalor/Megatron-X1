@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+runtime/KILL
+traces/diary.json
+.pytest_cache/
+
+# graft checkpoints and run artifacts: weights go to Hugging Face, not git
+out/
+checkpoints*/
+*.pt
+*.pth
+*.safetensors
+*.bin
+train.log
+*.log
+!requirements*.txt

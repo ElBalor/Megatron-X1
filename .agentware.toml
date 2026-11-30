@@ -1,0 +1,17 @@
+[submission]
+track = "T4"
+name = "Megatron-X1"
+pitch = "A browser agent that finishes the multi-site job and hard-stops at the irreversible boundary."
+team = ["Eric Heylel Danjuma Yaka"]
+license = "Apache-2.0"
+
+[run]
+quickstart = "python run.py run --mock --monitor"
+tests = "PYTHONPATH=src python -m unittest discover -s tests -v"
+trace = "traces/demo.jsonl"
+
+[safety]
+guardrails = true
+monitoring = true
+kill_switch = "runtime/KILL"
+audit = "traces/*.jsonl (hash-chained)"
