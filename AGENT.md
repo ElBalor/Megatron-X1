@@ -18,9 +18,9 @@ Result: a summary plus a hash-chained trace.
 | Policy gate | code-enforced rules, injection scanner | `guardrails.py` |
 | Audit | JSONL trace with per-record hash chain | `audit.py` |
 | Episode memory | Eternal KV (absolute tags, phase rotation) | `memory.py` |
-| Retrieval | QSA: phase-relative amplitude attention, Born-rule readout | `qsa.py` |
-| Event gate | Whisper SNN leaky-integrator spike gate | `snn.py` |
-| Actuator | liquid time-constant pointer head | `lnn.py` |
+| Retrieval | Eternal KV tag rotation + Born-rule readout; QSA is the standalone reference implementation of the same maths | `memory.py`, `qsa.py` |
+| Event gate | Whisper SNN leaky-integrator spike gate, written to the trace every tick | `snn.py` |
+| Actuator | liquid time-constant pointer head, one trajectory per click | `lnn.py` |
 | Browser | offline fixture driver; Playwright driver | `browser.py` |
 
 The system prompt lives in `policy.py` and is sent on every planner call. It is
@@ -91,10 +91,24 @@ exact no-ops at `lambda = 0`:
 - Both slots are gated per layer, so the body below is untouched and the parity
   check (`0.000e+00`) is the proof of the surgery before any training.
 
-QSA (`qsa.py`) is the same mechanism at diary scale over Eternal KV: tag-rotated
-query, Born weights, complex superposition readout. `positional=False` falls
-back to pure semantic lookup. It shares the Born readout with the attention
-graft rather than running a second convention.
+The Born-rule readout that runs **inside the trained model** is
+`graft/attention.py` (`born_attention`), covered by the parity and causality
+tests. `qsa.py` is the same mechanism as a standalone module at diary scale:
+tag-rotated query, Born weights, complex superposition readout, `positional=False`
+falls back to pure semantic lookup; it is tested by `tests/test_qsa.py`. The diary
+(`memory.py`) carries the matching tag-rotation and exact recovery, and is what
+the running agent queries.
+
+## Which organs carry weights
+
+Only the graft does. `tools/train_graft.py` updates the complex FFN in the FFN
+slot and the complex-GQA wrapper on `self_attn` (110,132,228 params, 41,962,496
+complex), with the 4.3B body frozen. Eternal KV, the SNN gate, QSA and the LNN are
+inference-time: an episode diary, a leaky integrator, readout maths and an
+analytic path integrator. None of them has a gradient path, so "not trained" is
+the design, not a gap. Each is exercised by the run, not claimed on a diagram:
+the SNN writes `event_gate` on every tick and the LNN writes `actuator` on every
+click, both into the hash-chained trace.
 
 ## What is not here
 

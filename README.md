@@ -60,9 +60,10 @@ and the same loop drives Playwright.
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
-# 80 tests: policy rules, injection scanning, Eternal KV, QSA Born weights, trap
-# pack, kill switch, determinism, end-to-end hard stop, and the graft (FFN +
-# complex-GQA attention: lambda=0 parity, causality, no-softmax normalisation).
+# 91 tests: policy rules, injection scanning, Eternal KV, QSA Born weights, trap
+# pack, kill switch, determinism, end-to-end hard stop, the liquid actuator head,
+# and the graft (FFN + complex-GQA attention: lambda=0 parity, causality,
+# no-softmax normalisation).
 ```
 
 ## Architecture (short)
@@ -74,10 +75,15 @@ PYTHONPATH=src python -m unittest discover -s tests -v
               |                                                        |
               |                                                   policy gate (code)
               |                                                        |
-        Eternal KV diary <--- graduate checkpoints              browser act
+        Eternal KV diary <--- graduate checkpoints       browser act + actuator (LNN)
               |                                                        |
               +------------------ counterfactual fallback (rung 3) <---+
 ```
+
+Only the graft carries weights (complex FFN + complex-GQA attention on two upper
+blocks, trained on a free T4). The SNN gate, the LNN actuator, Eternal KV and QSA
+are inference-time organs, and each one writes to the trace when it runs:
+`event_gate` per tick, `actuator` per click.
 
 * **Event gate** (`snn.py`) — leaky integrate over a state signature, spike only
   when the page actually changed, refractory hold afterwards. Quiet ticks skip

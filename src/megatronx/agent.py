@@ -11,6 +11,7 @@ Three properties matter more than the planner:
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 import urllib.request
@@ -313,6 +314,8 @@ class Agent:
             result: ActionResult
             self.trace.emit("act", step=step, action=action.as_dict(),
                             ok=result.ok, detail=result.detail, url=result.url)
+            if action.kind in {"click", "type"}:
+                self._move_pointer(action, obs, step)
 
             # Graduate the meaningful checkpoint into the diary. Tags are
             # absolute, so this survives the live window and can be recovered
@@ -345,6 +348,48 @@ class Agent:
         return self._halt("step_budget", "max steps reached", self.cfg.max_steps)
 
     # -------------------------------------------------------------- internals
+    def _pointer_target(self, action: Action, obs: Observation) -> tuple[tuple[float, float], str]:
+        """Where the pointer would go, and whether that is measured or virtual.
+
+        Playwright hands back a bounding box; the offline fixtures carry no
+        geometry at all. Rather than invent a measured-looking coordinate, the
+        fallback lays the element list out in a 1280x800 viewport and says so in
+        the trace (`source: virtual`). The trajectory is then a deterministic
+        function of the page, which is what makes the demo reproducible.
+        """
+        index = next((i for i, e in enumerate(obs.elements)
+                      if e.id == action.target), 0)
+        el = obs.elements[index] if obs.elements else None
+        box = getattr(el, "bbox", None)
+        if isinstance(box, dict) and {"x", "y", "width", "height"} <= set(box):
+            return ((float(box["x"]) + float(box["width"]) / 2,
+                     float(box["y"]) + float(box["height"]) / 2), "measured")
+        return ((80.0 + (index % 2) * 560.0,
+                 120.0 + ((index // 2) % 9) * 72.0), "virtual")
+
+    def _move_pointer(self, action: Action, obs: Observation, step: int) -> None:
+        """Drive the liquid time-constant head to the target and record it.
+
+        The head is an integrator, not a policy: it turns a clicked element into
+        a timed path, so an irregular `dt` is handled exactly instead of jumping
+        the cursor in one frame. The record is written on every click, which is
+        what makes the organ inspectable rather than decorative.
+        """
+        target, source = self._pointer_target(action, obs)
+        start = self.lnn.state
+        before = len(self.lnn.trajectory)
+        self.lnn.settle(target)
+        path = self.lnn.trajectory[before:]
+        end = path[-1]["state"] if path else [round(v, 1) for v in self.lnn.state]
+        reached = math.hypot(end[0] - target[0], end[1] - target[1]) < 1.0
+        self.trace.emit("actuator", step=step, target=[round(v, 1) for v in target],
+                        source=source, reached=reached, steps=len(path),
+                        tau_s=self.lnn.tau(math.hypot(target[0] - start[0],
+                                                      target[1] - start[1])),
+                        path=path[-6:])
+        self._say("actuator", f"pointer -> ({target[0]:.0f}, {target[1]:.0f}) "
+                              f"in {len(path)} steps ({source})")
+
     def _execute(self, action: Action, obs: Observation) -> ActionResult:
         if action.kind == "navigate":
             target = action.target or action.value
