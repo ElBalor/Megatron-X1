@@ -178,7 +178,7 @@ class GatedAttentionGraft(nn.Module):
 
     def _call_frozen(self, hidden_states, attention_mask, position_ids, kwargs):
         call = {"attention_mask": attention_mask, "position_ids": position_ids,
-                "past_key_value": None, "use_cache": False, **kwargs}
+                "use_cache": False, **kwargs}
         if self._accepts is not None:
             call = {k: v for k, v in call.items() if k in self._accepts}
         return self.frozen(hidden_states, **call)

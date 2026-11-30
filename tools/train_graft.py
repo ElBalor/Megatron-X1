@@ -241,7 +241,8 @@ def describe_arch(model, blocks, attn_blocks) -> None:
         n = sum(p.numel() for p in g.parameters())
         print(f"  ffn  layer {total - len(blocks) + i:2d}  hidden {g.hidden}  "
               f"inter {g.inter}  complex {2 * g.fc1.weight.numel() / 1e6:.1f}M  "
-              f"params {n / 1e6:.1f}M  lambda0 {float(b.lam):.3f}", flush=True)
+              f"params {n / 1e6:.1f}M  lambda0 {float(b.lam.detach()):.3f}",
+              flush=True)
     for i, a in enumerate(attn_blocks):
         g = a.graft
         n = sum(p.numel() for p in g.parameters())
@@ -502,7 +503,21 @@ def build_args(argv=None):
     return p.parse_args(argv)
 
 
+def _unbuffered_output() -> None:
+    """In a notebook the process writes into a pipe, which Python block-buffers:
+    the whole run's output can appear only when it exits. Line buffering makes
+    every step visible as it happens, however the process was launched."""
+    import os
+    os.environ.setdefault("PYTHONUNBUFFERED", "1")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv=None) -> int:
+    _unbuffered_output()
     args = build_args(argv)
     if args.smoke:
         return smoke(args)
@@ -517,6 +532,7 @@ def main(argv=None) -> int:
         return 1
     print(f"{len(rows)} SFT rows", flush=True)
 
+    print(f"loading {args.model} on {device} ({dtype}) ...", flush=True)
     tok, model = load_model(args.model, device, dtype)
     model.config.use_cache = False
     base_gb = sum(p.numel() * p.element_size() for p in model.parameters()) / 2 ** 30
@@ -524,13 +540,32 @@ def main(argv=None) -> int:
 
     probe = collate(tok, rows[:2], args.max_len)
     probe = {k: v.to(device) for k, v in probe.items()}
+    print("reference forward (no graft) ...", flush=True)
     with torch.no_grad():
         ref = logits_of(model(**probe)).float().cpu().clone()
+    print("attaching grafts ...", flush=True)
 
     blocks = graft_upper_layers(model, n_layers=args.layers,
                                 inter=args.inter or None)
     attn_blocks = (graft_attention_upper_layers(model, n_layers=args.layers)
                    if args.attn else [])
+    # The grafts are fresh CPU tensors created *after* the body moved to the
+    # GPU. Move them explicitly (weights stay fp32, which is how they train) or
+    # the first matmul fails on a device mismatch. The lambda=0 probe below
+    # cannot catch that: it returns the frozen output without running the graft.
+    for block in [*blocks, *attn_blocks]:
+        block.to(device)
+    if blocks or attn_blocks:
+        g = (blocks or attn_blocks)[0].graft
+        print(f"graft parameters on {next(g.parameters()).device}", flush=True)
+        with torch.no_grad():
+            x = torch.randn(1, 8, g.hidden, device=device, dtype=dtype)
+            for block in blocks:
+                block.graft(x)
+            for block in attn_blocks:
+                block.graft(x, torch.arange(8, device=device).unsqueeze(0), None)
+        print("graft self-check: forward ok at full length-free shape",
+              flush=True)
     with torch.no_grad():
         now = logits_of(model(**probe)).float().cpu()
     diff = logit_parity(ref, now)
