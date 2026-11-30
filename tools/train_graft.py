@@ -711,9 +711,13 @@ def main(argv=None) -> int:
         ema = sum(losses[-10:]) / len(losses[-10:])
         if args.keep_best and step >= args.save_every and ema < best["ema"]:
             best["ema"], best["step"] = ema, step
+            # lam_max must travel with the tensors: `serve.py` reads a missing
+            # lam_max as 0.0 and would gate the trained weights shut.
             save_graft(blocks, Path(args.out) / "best",
                        {"model_id": args.model, "layers": args.layers,
                         "inter": args.inter or None, "attn": bool(args.attn),
+                        "lam_max": args.lam_max, "lr": args.lr,
+                        "max_len": args.max_len,
                         "best": True, "step": step, "ema_loss": ema},
                        attn_blocks)
             print(f"  new best (ema {ema:.4f}) -> {args.out}/best", flush=True)
@@ -722,6 +726,8 @@ def main(argv=None) -> int:
         save_graft(blocks, Path(args.out),
                    {"model_id": args.model, "layers": args.layers,
                     "inter": args.inter or None, "attn": bool(args.attn),
+                    "lam_max": args.lam_max, "lr": args.lr,
+                    "max_len": args.max_len,
                     "partial": True, "step": step,
                     "loss_last": sum(losses[-5:]) / len(losses[-5:])},
                    attn_blocks)
@@ -735,6 +741,8 @@ def main(argv=None) -> int:
         save_graft(blocks, Path(args.out),
                    {"model_id": args.model, "layers": args.layers,
                     "inter": args.inter or None, "attn": bool(args.attn),
+                    "lam_max": args.lam_max, "lr": args.lr,
+                    "max_len": args.max_len,
                     "partial": True, "interrupted": True}, attn_blocks)
         print(f"\ninterrupted: partial graft saved -> {args.out}", file=sys.stderr)
         return 130
