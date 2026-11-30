@@ -119,8 +119,22 @@ runtime/               kill-switch file lives here (gitignored)
   planner is wired but not the thing being judged here.
 * `MockDriver` parses local HTML; it does not execute JavaScript. Playwright mode
   does, and is the mode to use on real sites.
-* No trained model weights are shipped. The graft/neuron story is the design of
-  the organs, not a claim that a 4B model was fine-tuned in 72 hours.
+* A trained graft exists and is published on Hugging Face, not in this git tree
+  (weights stay out of git): 110,132,228 trainable params, 41,962,496 of them
+  complex, in the FFN slot of two upper blocks plus a complex-GQA wrap on
+  `self_attn`. On 88 held-out rows after removing 175 prompts duplicated from
+  training, answer-token loss falls 2.795 -> 0.0073 against the frozen base on the
+  same rows.
+* It was trained on JSON action targets, because this is an agent, not a chat
+  assistant. It emits valid JSON actions 9/10 times and matches the target action
+  3/10 on a 10-row sample; the eval split contains only 12 distinct answers, so
+  that loss measures action formatting and selection, not open prose. The 4.3B
+  body is frozen and 34 of 36 layers are untouched, and the gate is an exact
+  identity at lambda=0, so `--lam` blends back toward the base distribution at
+  inference with no retraining.
+* Generation runs without an attention KV cache: the grafted attention is
+  full-sequence by construction, so each new token recomputes the prefix. That is
+  unrelated to Eternal KV (`memory.py`), which is the agent's episode diary.
 * The diary grows; it does not compress. Volumes, not eviction.
 * Live monitoring is the terminal stream plus the JSONL trace, not a web
   dashboard. If you want pixels, read `traces/*.jsonl`.
