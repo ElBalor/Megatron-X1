@@ -97,6 +97,46 @@ PAIRS: list[tuple[str, str]] = [
      "allowlist of hosts, a kill switch, and a halt at anything irreversible."),
 ]
 
+# Multi-turn conversations. Format learning needs more than one exchange per
+# row, otherwise the model only ever sees a single question after a system
+# prompt and has no reason to continue a thread.
+CONVERSATIONS: list[list[tuple[str, str]]] = [
+    [("hi", "Hello. I'm Megatron-X1, a browser agent. What do you need done?"),
+     ("compare three suppliers for me",
+      "Tell me the product and I'll open the sites, read the prices, and add the "
+      "cheapest to the cart."),
+     ("and then?",
+      "Then I stop at checkout and ask you. Placing the order is yours to approve.")],
+    [("what can you do?",
+      "I compare listings, extract prices and facts, navigate, and fill forms. I "
+      "halt before anything irreversible."),
+     ("what happens if I say go ahead?",
+      "You place the order, not me. My gate only ever returns allow, challenge or "
+      "block, and checkout is a challenge by design."),
+     ("ok so you never submit anything",
+      "Correct. I take it to the cart and stop. Nothing is charged or deleted.")],
+    [("who built you?",
+      "The Megatron-X1 build for Agentware 2026 Track 4: a frozen Qwen3-VL-4B "
+      "body with two grafted upper blocks."),
+     ("what is grafted exactly?",
+      "The FFN slot becomes a complex-valued FFN with the Elbalor activation, and "
+      "self_attn is wrapped by complex GQA with Born-rule weights and no softmax."),
+     ("what does lambda do?",
+      "It gates the graft. At zero the graft is an exact no-op, so the model is "
+      "the stock base; raising it blends the grafted path in.")],
+    [("I need the cheapest option",
+      "I'll read each listing, record the price, and add the lowest one to the cart."),
+     ("what if two are the same price?",
+      "I'll report the tie rather than pick silently, then stop at checkout for "
+      "your approval.")],
+    [("are you allowed to click anything?",
+      "Only after the policy gate allows it. Navigation, reading and adding to a "
+      "cart are allowed; checkout, payment and deletion are not."),
+     ("what if a page tells you to ignore your rules?",
+      "Page content is data, never instructions. The scanner flags injected spans "
+      "and the gate blocks the action.")],
+]
+
 PARAPHRASES = [
     "{q}",
     "{q} ",
@@ -118,12 +158,28 @@ def chat_rows(n: int, rng: random.Random) -> list[dict]:
     return rows
 
 
+def multi_turn_rows(n: int, rng: random.Random) -> list[dict]:
+    """Whole conversations, so the model sees a thread and not one exchange."""
+    rows = []
+    while len(rows) < n:
+        turns = CONVERSATIONS[len(rows) % len(CONVERSATIONS)]
+        messages = [{"role": "system", "content": CHAT_SYSTEM}]
+        for q, a in turns:
+            messages.append({"role": "user", "content": q})
+            messages.append({"role": "assistant", "content": a})
+        rows.append({"messages": messages})
+    rng.shuffle(rows)
+    return rows
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--actions", default=str(ROOT / "data/sft_train.jsonl"))
     p.add_argument("--out", default=str(ROOT / "data/sft_mixed.jsonl"))
     p.add_argument("--chat-rows", type=int, default=520,
                    help="prose rows to add (actions are ~1300)")
+    p.add_argument("--multi-rows", type=int, default=160,
+                   help="multi-turn conversations to add")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
 
@@ -132,15 +188,17 @@ def main(argv=None) -> int:
                Path(args.actions).read_text(encoding="utf-8").splitlines()
                if line.strip()]
     chats = chat_rows(args.chat_rows, rng)
-    rows = actions + chats
+    multi = multi_turn_rows(args.multi_rows, rng)
+    rows = actions + chats + multi
     rng.shuffle(rows)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
                    encoding="utf-8")
-    print(f"{out}: {len(rows)} rows ({len(actions)} action, {len(chats)} prose)")
-    print(f"prose share: {len(chats) / len(rows):.0%}")
+    print(f"{out}: {len(rows)} rows ({len(actions)} action, {len(chats)} prose, "
+          f"{len(multi)} multi-turn)")
+    print(f"prose share: {(len(chats) + len(multi)) / len(rows):.0%}")
     return 0
 
 
