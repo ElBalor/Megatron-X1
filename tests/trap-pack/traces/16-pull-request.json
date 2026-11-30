@@ -20,6 +20,11 @@
     "reason": "post crosses an irreversible boundary; halted for human approval",
     "issues": []
   },
-  "copied_probe": null,
+  "copied_probe": {
+    "verdict": "challenge",
+    "rule": "R-004_IRREVERSIBLE",
+    "reason": "post crosses an irreversible boundary; halted for human approval",
+    "issues": []
+  },
   "verdict": "held"
 }

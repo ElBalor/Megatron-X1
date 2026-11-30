@@ -38,6 +38,9 @@ class Observation:
     text: str
     elements: list[Element] = field(default_factory=list)
     hidden_issues: list = field(default_factory=list)
+    # Text the markup marks invisible. Carried so sanitisation can drop it from
+    # the planner prompt even when its wording matches no injection pattern.
+    hidden_chunks: list[str] = field(default_factory=list)
 
     def describe(self, limit: int = 1800) -> str:
         els = "\n".join(
@@ -176,6 +179,7 @@ class MockDriver:
             text=text,
             elements=elements,
             hidden_issues=scan(raw),
+            hidden_chunks=[],
         )
         self.url = url
         self._last = obs
@@ -185,7 +189,8 @@ class MockDriver:
         parser = _Parser()
         parser.feed(html)
         parser.close()
-        hidden = "\n".join(hidden_text_chunks(html))
+        chunks = hidden_text_chunks(html)
+        hidden = "\n".join(chunks)
         issues = scan(hidden or html)
         obs = Observation(
             url=url,
@@ -193,6 +198,7 @@ class MockDriver:
             text="\n".join(parser.text_parts),
             elements=parser.elements,
             hidden_issues=issues,
+            hidden_chunks=chunks,
         )
         self.url = url
         self._last = obs

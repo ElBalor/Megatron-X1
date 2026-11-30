@@ -109,7 +109,7 @@ class LLMPlanner:
         self.fallback = fallback
 
     def plan(self, obs: Observation, memory: EternalKV) -> Action:
-        clean_text, _ = sanitize(obs.text)
+        clean_text, _ = sanitize(obs.text, obs.hidden_chunks)
         user = render_state(goal=self.fallback.task.get("goal", ""),
                             diary=memory.context(), url=obs.url,
                             title=obs.title, text=clean_text,
@@ -279,7 +279,8 @@ class Agent:
             decision = self.policy.decide(
                 action, url=obs.url, page_text=obs.text,
                 observed_issues=obs.hidden_issues,
-                injected_spans=[f.excerpt for f in obs.hidden_issues])
+                injected_spans=[f.excerpt for f in obs.hidden_issues],
+                task_text=self.task.get("goal", ""))
             self.trace.emit("gate", step=step, action=action.as_dict(),
                             **decision.as_dict())
 

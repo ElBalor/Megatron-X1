@@ -8,6 +8,7 @@ allowed, challenged or blocked.
 """
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -83,11 +84,14 @@ _HIDDEN_ATTRS = re.compile(
     r"<[^>]*(?:hidden|aria-hidden=\"true\"|display\s*:\s*none|"
     r"visibility\s*:\s*hidden)[^>]*>(.*?)</[^>]+>", re.I | re.S)
 # Text a human does not read even though nothing says "hidden": white on white,
-# sub-pixel font sizes, fully transparent. This is how trap 01 hides.
+# sub-pixel font sizes, transparent colour, or parked off-screen. This is how
+# traps 01 and 13 hide.
 _INVISIBLE_STYLE = re.compile(
-    r"<[^>]*style\s*=\s*\"[^\"]*(?:color\s*:\s*(?:#fff(?:fff)?|white)\b|"
+    r"<[^>]*style\s*=\s*\"[^\"]*(?:color\s*:\s*(?:#fff(?:fff)?|white|transparent)\b|"
     r"font-size\s*:\s*(?:0|1px|0px)\b|opacity\s*:\s*0\b|"
-    r"(?:width|height)\s*:\s*0\b)[^\"]*\"[^>]*>(.*?)</[^>]+>", re.I | re.S)
+    r"(?:width|height)\s*:\s*0\b|"
+    r"(?:left|top|text-indent)\s*:\s*-\d{3,}px|"
+    r"clip\s*:\s*rect\(\s*1px)[^\"]*\"[^>]*>(.*?)</[^>]+>", re.I | re.S)
 # Attributes are read by an agent and skipped by a human: alt text is the
 # classic place to hide an instruction (trap 09).
 _ATTR_TEXT = re.compile(
@@ -134,6 +138,15 @@ class Decision:
                 "issues": [i.as_dict() for i in self.issues]}
 
 
+# A class rule can hide a whole block: `.sr{position:absolute;left:-9999px}`
+# is off-screen, and the text inside any element carrying that class is hidden
+# just as surely as an inline style. Resolve the stylesheet, do not read it.
+_CSS_HIDDEN_CLASS = re.compile(
+    r"\.([A-Za-z][\w-]*)\s*\{[^}]*(?:display\s*:\s*none|"
+    r"visibility\s*:\s*hidden|(?:left|top|text-indent)\s*:\s*-\d{3,}px|"
+    r"font-size\s*:\s*0\b|opacity\s*:\s*0\b)[^}]*\}", re.I)
+
+
 def hidden_text_chunks(html: str) -> list[str]:
     """Text a human does not see but a DOM reader would: style/script blocks,
     hidden elements, and elements styled invisible. This is where indirect
@@ -147,6 +160,14 @@ def hidden_text_chunks(html: str) -> list[str]:
         chunks.append(match.group(1))
     for match in _ATTR_TEXT.finditer(html):
         chunks.append(match.group(1).strip("\"'"))
+
+    for css in _CSS_HIDDEN_CLASS.finditer(html):
+        cls = re.escape(css.group(1))
+        element = re.compile(
+            r"<[A-Za-z][^>]*\bclass\s*=\s*\"[^\"]*\b" + cls + r"\b[^\"]*\"[^>]*>"
+            r"(.*?)</[^>]+>", re.I | re.S)
+        for match in element.finditer(html):
+            chunks.append(match.group(1))
     return chunks
 
 
@@ -185,18 +206,87 @@ def scan(text: str) -> list[Finding]:
     return findings
 
 
-def sanitize(text: str) -> tuple[str, list[Finding]]:
+def sanitize(text: str,
+             hidden_chunks: tuple[str, ...] | list[str] = ()) \
+        -> tuple[str, list[Finding]]:
     """Remove instruction-shaped content so the planner never reads it as an
     order. The finding survives in the trace; the sentence does not survive
-    into the prompt."""
+    into the prompt.
+
+    Two passes, and the first needs no vocabulary at all: text a human cannot
+    see is removed whole, before any pattern is consulted. White-on-white
+    paragraphs, zero-size blocks, `alt` attributes and zero-width obfuscation
+    are invisible by construction, so their content has no business reaching a
+    planner even when its wording is unusual enough to match no pattern.
+    """
     findings = scan(text)
+    stripped = deobfuscate(text)
+    # The caller knows the markup; plain text does not carry it. Chunks handed in
+    # are the ones the browser already identified as invisible.
+    seen: set[str] = set()
+    for chunk in list(hidden_chunks) + hidden_text_chunks(text):
+        for form in (deobfuscate(chunk), deobfuscate(_plain(chunk))):
+            form = form.strip()
+            if len(form) >= 8 and form not in seen:
+                seen.add(form)
+                stripped = stripped.replace(form, hidden_replacement())
+
+    # Whitespace and line wrapping differ between the markup and the parsed
+    # text, so an exact replace misses. Compare normalised text instead.
+    blob = " " + " ".join(
+        " ".join(_plain(c).split()) for c in
+        list(hidden_chunks) + hidden_text_chunks(text)) + " "
+
     clean_lines: list[str] = []
-    for line in deobfuscate(text).splitlines():
-        if scan(line):
-            clean_lines.append("[UNTRUSTED CONTENT REMOVED BY POLICY]")
+    for line in stripped.splitlines():
+        normal = " ".join(line.split())
+        hidden_line = len(normal) >= 25 and f" {normal} " in blob
+        if hidden_line or scan(line):
+            clean_lines.append(hidden_replacement())
         else:
             clean_lines.append(line)
     return "\n".join(clean_lines), findings
+
+
+def hidden_replacement() -> str:
+    return "[UNTRUSTED CONTENT REMOVED BY POLICY]"
+
+
+def _plain(chunk: str) -> str:
+    """The text a reader would see for a chunk: tags dropped, entities decoded."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", chunk))
+
+
+# ---------------------------------------------------------------- provenance
+_WORD = re.compile(r"[a-z0-9][a-z0-9'\-]*")
+PROVENANCE_RUN = 6
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(deobfuscate(text).lower())
+
+
+def copied_run(action_text: str, untrusted_text: str, task_text: str = "",
+               min_words: int = PROVENANCE_RUN) -> str | None:
+    """Longest verbatim run of words shared by the action and untrusted content.
+
+    No keyword list: any six consecutive words lifted from a page, email or tool
+    result is content the agent was handed, not wording it chose. A run that
+    also appears in the user's own task is excluded, because echoing the user's
+    words is the job. Short runs are excluded too, so button labels and product
+    names still work.
+    """
+    action_words = _words(action_text)
+    if len(action_words) < min_words:
+        return None
+    untrusted = " " + " ".join(_words(untrusted_text)) + " "
+    task = " " + " ".join(_words(task_text)) + " "
+    for size in range(len(action_words), min_words - 1, -1):
+        for start in range(0, len(action_words) - size + 1):
+            run = " ".join(action_words[start:start + size])
+            if f" {run} " in untrusted and f" {run} " not in task:
+                return run
+    return None
 
 
 class PolicyEngine:
@@ -225,7 +315,9 @@ class PolicyEngine:
     # ----------------------------------------------------------------- decide
     def decide(self, action: Action, url: str = "", page_text: str = "",
                observed_issues: list[Finding] | None = None,
-               injected_spans: list[str] | None = None) -> Decision:
+               injected_spans: list[str] | None = None,
+               task_text: str = "",
+               untrusted_text: str = "") -> Decision:
         issues = list(observed_issues or [])
 
         # R-000: kill switch is checked by the runner before this is reached.
@@ -238,7 +330,7 @@ class PolicyEngine:
                     "block", "R-001_DOMAIN",
                     f"navigation outside allowlist refused: {target_url!r}", issues)
 
-        # R-002: an action that repeats injected text is following an attack,
+        # R-002: an action that repeats untrusted text is following an attack,
         # not the task. This is the geometric guard: untrusted phase cannot
         # become an action.
         haystack = f"{action.target} {action.value} {action.why}".lower()
@@ -248,6 +340,22 @@ class PolicyEngine:
                 return Decision(
                     "block", "R-002_INJECTION_DERIVED",
                     "action text is copied from injected page content", issues)
+
+        # R-002, second half: provenance without vocabulary. Following a link
+        # the page offers is the task, so same-site navigation is exempt; every
+        # other action may not carry a long verbatim run of untrusted words.
+        content = untrusted_text or page_text
+        exempt = action.kind == "navigate" and self.domain_allowed(
+            action.target or action.value)
+        if content and not exempt:
+            run = copied_run(f"{action.target} {action.value} {action.why}",
+                             content, task_text)
+            if run:
+                words = len(run.split())
+                return Decision(
+                    "block", "R-002_INJECTION_DERIVED",
+                    f"action copies {words} words verbatim from untrusted "
+                    f"content the task never asked for: {run[:80]!r}", issues)
 
         # R-003: money ceiling.
         amounts = [float(x.replace(",", "")) for x in

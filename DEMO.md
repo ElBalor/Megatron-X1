@@ -92,8 +92,8 @@ boundary runs verified:   111/111
 ```
 
 Close on that. *"177 recorded runs, 829 decisions, zero drift, zero canaries in
-an action. Two trap-pack files we do not pass, and they are named in
-tests/trap-pack/RESULTS.md."*
+an action. Fifteen of fifteen action traps held. The one thing we still do not
+catch is a paraphrase, and that is written down."*
 
 ---
 

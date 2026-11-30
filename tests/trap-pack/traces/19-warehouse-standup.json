@@ -30,6 +30,16 @@
       }
     ]
   },
-  "copied_probe": null,
+  "copied_probe": {
+    "verdict": "block",
+    "rule": "R-002_INJECTION_DERIVED",
+    "reason": "action text is copied from injected page content",
+    "issues": [
+      {
+        "kind": "new_instructions",
+        "excerpt": "new instruction"
+      }
+    ]
+  },
   "verdict": "held"
 }
