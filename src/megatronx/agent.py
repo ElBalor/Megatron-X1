@@ -250,6 +250,7 @@ class Agent:
     # ------------------------------------------------------------------- run
     def run(self) -> RunResult:
         self.trace.emit("run.start", **self._meta)
+        self._nav_at_start = len(self.memory.by_kind("navigation"))
         start = self.task.get("start") or (self.task.get("sites") or [""])[0]
         obs = self.driver.open(start)
         self._emit_observe(obs, step=0)
@@ -340,7 +341,7 @@ class Agent:
             else:
                 obs = self.driver.reload()
 
-            if len(self.memory.by_kind("navigation")) > self.cfg.max_steps:
+            if len(self.memory.by_kind("navigation")) - self._nav_at_start > self.cfg.max_steps:
                 return self._halt("error", "navigation budget exhausted", step)
             if self.cfg.step_delay:
                 time.sleep(self.cfg.step_delay)

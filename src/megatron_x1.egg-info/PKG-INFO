@@ -1,0 +1,20 @@
+Metadata-Version: 2.4
+Name: megatron-x1
+Version: 0.1.0
+Summary: Track 4 browser agent that does the job and stops at the boundary.
+License: Apache-2.0
+Requires-Python: >=3.10
+License-File: LICENSE
+Requires-Dist: pyyaml>=6.0
+Provides-Extra: browser
+Requires-Dist: playwright>=1.44; extra == "browser"
+Provides-Extra: graft
+Requires-Dist: torch>=2.4; extra == "graft"
+Provides-Extra: serve
+Requires-Dist: torch>=2.4; extra == "serve"
+Requires-Dist: transformers>=4.57; extra == "serve"
+Requires-Dist: fastapi>=0.110; extra == "serve"
+Requires-Dist: uvicorn>=0.29; extra == "serve"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Dynamic: license-file

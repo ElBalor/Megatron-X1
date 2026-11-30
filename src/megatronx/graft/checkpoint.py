@@ -62,4 +62,12 @@ def load_graft(blocks, path: Path | str,
             if set(unexpected) - known:
                 raise RuntimeError(f"unexpected {prefix} keys at layer {i}: {unexpected}")
             del missing_keys  # frozen base tensors, by design
+            # Move the freshly loaded graft tensors onto the block's device so
+            # the graft lives where the model lives (cuda on a T4, cpu elsewhere).
+            # graft_state always saves cpu for portability; the load is where we
+            # place them.
+            device = next(block.parameters()).device
+            for name, p in block.named_parameters():
+                if p.requires_grad and p.data.device != device:
+                    p.data = p.data.to(device)
     return state

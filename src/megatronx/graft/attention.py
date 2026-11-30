@@ -284,6 +284,16 @@ def graft_attention_upper_layers(model: nn.Module, n_layers: int = 6,
             n_heads or h_heads, n_kv_heads or h_kv,
             head_dim or h_dim, lam_init=lam_init, rope_base=rope_base)
         blocks.append(layer.self_attn)
+    # New graft modules are created on CPU (PyTorch default). Move them onto
+    # the model's device (cuda on a T4, cpu elsewhere). Using the model's device
+    # instead of the layer's first parameter avoids a subtle bug: after the graft
+    # replaces layer.self_attn, next(layer.parameters()) is the NEW graft's
+    # parameter (cpu), so a per-layer move would relocate self.frozen (the
+    # original attention, on cuda) back to cpu. The model's device is stable and
+    # correct.
+    device = next(model.parameters()).device
+    for blk in blocks:
+        blk.to(device)
     return blocks
 
 

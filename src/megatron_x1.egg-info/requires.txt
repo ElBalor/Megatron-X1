@@ -1,0 +1,16 @@
+pyyaml>=6.0
+
+[browser]
+playwright>=1.44
+
+[dev]
+pytest>=8.0
+
+[graft]
+torch>=2.4
+
+[serve]
+torch>=2.4
+transformers>=4.57
+fastapi>=0.110
+uvicorn>=0.29

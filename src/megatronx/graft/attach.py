@@ -100,6 +100,15 @@ def graft_upper_layers(model: nn.Module, n_layers: int = 6,
             layer.mlp, hidden if hidden is not None else d_hidden,
             inter if inter is not None else d_inter, lam_init=lam_init)
         blocks.append(layer.mlp)
+    # New graft modules are created on CPU (PyTorch default). Move them onto
+    # the model's device (cuda on a T4, cpu elsewhere). Using the model's device
+    # instead of the layer's first parameter avoids a subtle bug: after the graft
+    # replaces layer.mlp, next(layer.parameters()) is the NEW graft's parameter
+    # (cpu), so a per-layer move would relocate self.frozen (the original MLP,
+    # on cuda) back to cpu. The model's device is stable and correct.
+    device = next(model.parameters()).device
+    for block in blocks:
+        block.to(device)
     return blocks
 
 
