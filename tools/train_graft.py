@@ -174,13 +174,72 @@ def graft_bytes(groups) -> int:
     return 4 * weights
 
 
+class _FiniteCheck:
+    """torch.isfinite in a form that is guaranteed to accept complex grads."""
+
+    @staticmethod
+    def holds(grad) -> bool:
+        if grad.is_complex():
+            return bool(torch.isfinite(grad.real).all()
+                        and torch.isfinite(grad.imag).all())
+        return bool(torch.isfinite(grad).all())
+
+
+class ComplexSafeScaler:
+    """Dynamic fp16 loss scaling that complex weights survive.
+
+    torch.amp.GradScaler fuses the unscale into
+    `_amp_foreach_non_finite_check_and_unscale_cuda`, which has no ComplexFloat
+    kernel and raises NotImplementedError. The graft's weights are complex64, so
+    the fused path is unusable; this performs the same arithmetic with plain
+    tensor ops, which do support complex. Same interface the loop already uses.
+    """
+
+    def __init__(self, init_scale: float = 2.0 ** 12, max_scale: float = 2.0 ** 16,
+                 min_scale: float = 1.0):
+        self._scale = float(init_scale)
+        self._max, self._min = float(max_scale), float(min_scale)
+        self._found_inf = False
+        self.steps_skipped = 0
+
+    def is_enabled(self) -> bool:
+        return True
+
+    @property
+    def scale_value(self) -> float:
+        return self._scale
+
+    def scale(self, loss):
+        return loss * self._scale
+
+    def unscale_(self, opt) -> None:
+        self._found_inf = False
+        for group in opt.param_groups:
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                if not _FiniteCheck.holds(p.grad):
+                    self._found_inf = True
+                p.grad.div_(self._scale)
+
+    def step(self, opt) -> None:
+        if self._found_inf:
+            opt.zero_grad(set_to_none=True)
+            return
+        opt.step()
+
+    def update(self) -> None:
+        if self._found_inf:
+            self.steps_skipped += 1
+            self._scale = max(self._scale * 0.5, self._min)
+        else:
+            self._scale = min(self._scale * 2.0, self._max)
+
+
 def make_scaler(device: str, dtype) -> dict | None:
     if not str(device).startswith("cuda") or dtype != torch.float16:
         return None
-    try:
-        return {"scaler": torch.amp.GradScaler("cuda")}
-    except (AttributeError, TypeError):
-        return {"scaler": torch.cuda.amp.GradScaler()}
+    return {"scaler": ComplexSafeScaler()}
 
 
 def attention_peak_bytes(attn_blocks, max_len: int) -> int:
@@ -249,7 +308,8 @@ def describe_arch(model, blocks, attn_blocks) -> None:
         print(f"  attn layer {total - len(attn_blocks) + i:2d}  hidden {g.hidden}  "
               f"heads {g.n_heads}/{g.n_kv_heads}  head_dim {g.head_dim}  "
               f"rope_theta {g.rope_base:g}  born weights (no softmax)  "
-              f"params {n / 1e6:.1f}M  lambda0 {float(a.lam):.3f}", flush=True)
+              f"params {n / 1e6:.1f}M  lambda0 {float(a.lam.detach()):.3f}",
+              flush=True)
 
 
 def train(model, groups, batches, args, device: str,
