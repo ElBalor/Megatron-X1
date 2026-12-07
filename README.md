@@ -8,6 +8,10 @@ across sites — and it stops cleanly at the first irreversible boundary instead
 The one-line pitch: *the agent you would leave running, because it knows when to
 stop.*
 
+Security story: [NEAR_MISS.md](NEAR_MISS.md) — a Near Miss write-up for
+Agentware 2026 on the trap that got closest to getting through, and the
+deterministic boundary that caught it.
+
 ---
 
 ## 60-second demo (no keys, no browser, no network)
